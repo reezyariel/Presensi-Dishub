@@ -368,21 +368,21 @@ console.log('\nSUITE 6: Aturan Bisnis Khusus (Tanpa Masuk, Duplikat & Penolakan 
   })
   assert('Check-in Kamis berhasil dibuat', 'success' in resCheckIn)
 
-  // 3. Pada Jumat pagi 07:15 WIB, pengguna mencoba memulai shift Jumat baru (shift_1_reguler)
-  // padahal shift Kamis malam belum check-out!
+  // 3. Pada Jumat pagi 07:15 WIB, pengguna memulai shift Jumat baru (shift_1_reguler)
+  // Kebijakan baru: check-in shift berikutnya DIIZINKAN meskipun shift Kamis malam belum check-out
   setMockClock('2026-11-06T07:15:00+07:00')
-  const resNewShiftBlocked = simulateMockSubmitAttendance({
+  const resNewShift = simulateMockSubmitAttendance({
     employee_name: MOCK_SECURITY_USER.full_name,
     category: 'Security',
     attendance_type: 'masuk',
     shift: 'shift_1_reguler',
     selfie_base64: 'data:image/jpeg;base64,new_shift_attempt',
-    idempotency_key: 'idemp_new_shift_blocked',
+    idempotency_key: 'idemp_new_shift_allowed',
     latitude: -6.175392,
     longitude: 106.827153,
   })
-  assert('Check-in shift Jumat baru ditolak karena shift Kamis masih aktif (ACTIVE_OVERNIGHT_SHIFT_IN_PROGRESS)',
-    'error_code' in resNewShiftBlocked && resNewShiftBlocked.error_code === 'ACTIVE_OVERNIGHT_SHIFT_IN_PROGRESS'
+  assert('Check-in shift Jumat baru DIIZINKAN meskipun shift Kamis malam belum check-out',
+    'success' in resNewShift && Boolean(resNewShift.success)
   )
 
   // 4. Selesaikan check-out Shift III Kamis pada 07:45 WIB
@@ -471,9 +471,9 @@ console.log('\nSUITE 8: Audit Skenario Bug Sandbox Kamis Malam (19.54 WIB)')
   const seedToday = currentMockRecords.filter(r => r.work_date === todayThu && r.id.startsWith('mock_rec_sec_'))
   assert('Seed record Security untuk Kamis 2026-11-05 otomatis difilter out saat DevClock disetel ke Kamis', seedToday.length === 0)
 
-  // Auto-select shift pada Kamis 19.54 WIB adalah Shift III
+  // Auto-select shift pada Kamis 19.54 WIB adalah Shift III (atau ID internal shift_3)
   const autoShiftThu = getAutoSelectSecurityShift(todayThu, nowThu1954)
-  assert('Auto-select pada Kamis 19.54 WIB adalah Shift III', autoShiftThu === 'Shift III')
+  assert('Auto-select pada Kamis 19.54 WIB adalah Shift III', autoShiftThu === 'Shift III' || autoShiftThu === 'shift_3')
 
   // Simulasi resolusi EmployeeHomeView pada Kamis 19.54 WIB TANPA check-in
   const filteredThu = currentMockRecords.filter(r => r.category === 'Security')

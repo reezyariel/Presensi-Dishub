@@ -14,7 +14,6 @@ import {
   checkAttendanceWindow,
   DEFAULT_SECURITY_SCHEDULE,
   getCSScheduleSync,
-  isOvernightSecurityShift,
   isOvernightCheckout,
   getSecurityShiftItem,
   shiftsCompatible,
@@ -598,45 +597,26 @@ export function simulateMockSubmitAttendance(
         }
       }
     } else if (attendance_type === 'masuk') {
-      // Check if user still has any active uncompleted shift (from today or yesterday overnight)
-      const yesterdayDate = new Date(now)
-      yesterdayDate.setDate(yesterdayDate.getDate() - 1)
-      const yesterdayStr = yesterdayDate.toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' })
-
-      const uncompletedActive = existingRecords.find(
+      // Check for duplicate check-in on the SAME work date and SAME shift.
+      // Sesuai aturan: Lupa check-out pada shift sebelumnya TIDAK memblokir check-in shift berikutnya.
+      const targetWorkDate = work_date || todayStr
+      const duplicateMasuk = existingRecords.find(
         r =>
           r.employee_name === employee_name &&
           r.category === 'Security' &&
           r.attendance_type === 'masuk' &&
-          (
-            (r.work_date === todayStr) ||
-            (r.work_date === yesterdayStr && isOvernightSecurityShift(yesterdayStr, r.shift))
-          ) &&
-          !existingRecords.some(p =>
-            p.employee_name === employee_name &&
-            p.category === 'Security' &&
-            p.attendance_type === 'pulang' &&
-            (p.check_in_record_id === r.id || (p.work_date === r.work_date && shiftsCompatible(p.shift, r.shift)))
-          )
+          r.work_date === targetWorkDate &&
+          shiftsCompatible(r.shift, shift)
       )
 
-      if (uncompletedActive) {
-        if (uncompletedActive.work_date === (work_date || todayStr) && shiftsCompatible(uncompletedActive.shift, shift)) {
-          return {
-            error: `Pegawai ${employee_name} sudah melakukan presensi masuk untuk tanggal kerja ${work_date || todayStr}${shift ? ` (${shift})` : ''}.`,
-            error_code: 'DUPLICATE_ATTENDANCE',
-          }
-        }
-        const isOvernight = uncompletedActive.work_date === yesterdayStr && isOvernightSecurityShift(yesterdayStr, uncompletedActive.shift)
+      if (duplicateMasuk) {
         return {
-          error: isOvernight
-            ? `Anda masih memiliki tugas aktif ${uncompletedActive.shift} yang belum melakukan presensi pulang. Selesaikan check-out terlebih dahulu sebelum memulai shift baru.`
-            : `Anda masih memiliki sesi dinas aktif (${uncompletedActive.shift} - ${uncompletedActive.work_date}) yang belum melakukan check-out. Selesaikan presensi pulang terlebih dahulu sebelum memulai shift baru.`,
-          error_code: isOvernight ? 'ACTIVE_OVERNIGHT_SHIFT_IN_PROGRESS' : 'ACTIVE_SESSION_EXISTS',
+          error: `Pegawai ${employee_name} sudah melakukan presensi masuk untuk tanggal kerja ${targetWorkDate}${shift ? ` (${shift})` : ''}.`,
+          error_code: 'DUPLICATE_ATTENDANCE',
         }
       }
 
-      workDateStr = work_date || todayStr
+      workDateStr = targetWorkDate
     }
   } else if (category === 'CS') {
     if (attendance_type === 'pulang') {

@@ -454,6 +454,42 @@ export function isOvernightCheckout(
   return false
 }
 
+/**
+ * Checks whether the check-out window for a security shift on workDateStr has expired
+ * relative to the given time in Asia/Jakarta timezone.
+ */
+export function isCheckoutWindowExpired(
+  workDateStr: string,
+  shift: SecurityShiftOption | string | null | undefined,
+  now: Date = getEffectiveNow(),
+): boolean {
+  if (!shift || !workDateStr) return true
+  try {
+    const item = getSecurityShiftItem(workDateStr, shift as SecurityShiftOption)
+    if (!item?.out_end) return true
+
+    const [outH, outM] = item.out_end.split(':').map(Number)
+    const isNextDay = Boolean(item.out_next_day || isOvernightSecurityShift(workDateStr, shift as SecurityShiftOption))
+
+    // Parse workDateStr into YYYY-MM-DD
+    const [y, m, d] = workDateStr.split('-').map(Number)
+    const dayOffset = isNextDay ? 1 : 0
+    const targetDate = new Date(Date.UTC(y, m - 1, d + dayOffset))
+    const targetDateStr = targetDate.toISOString().slice(0, 10)
+
+    const nowJakarta = toZonedTime(now, TIMEZONE)
+    const nowDayStr = formatInTimeZone(nowJakarta, TIMEZONE, 'yyyy-MM-dd')
+    const nowMins = nowJakarta.getHours() * 60 + nowJakarta.getMinutes()
+    const targetEndMins = outH * 60 + outM
+
+    if (nowDayStr > targetDateStr) return true
+    if (nowDayStr < targetDateStr) return false
+    return nowMins > targetEndMins
+  } catch {
+    return true
+  }
+}
+
 
 /**
  * Returns the exact SecurityShiftItem for the specified work date and shift.
@@ -2117,13 +2153,13 @@ export function calculateSecurity30DayRecap(
       const isYesterdayShift = grp.work_date === yesterdayStr
 
       if (isTodayShift) {
-        // Today's shift: guard is currently on duty or in shift window.
-        // Never penalize ongoing shift today as an incomplete past shift.
+        // Today's shift: if the checkout window has already closed, count as incomplete past shift.
+        if (isCheckoutWindowExpired(grp.work_date, grp.shift, now)) {
+          pulangBelumLengkap++
+        }
       } else if (isYesterdayShift && isOvernight) {
-        // Shift III from yesterday evening: handover/checkout is this morning (07.00 - 07.30 WIB).
-        // If current hour is morning (< 11:00 WIB), guard is on duty or about to check out.
-        // If current hour >= 11:00 WIB and still no checkout, count as incomplete.
-        if (currentJakartaHour >= 11) {
+        // Overnight shift from yesterday: if checkout window has closed, count as incomplete.
+        if (isCheckoutWindowExpired(grp.work_date, grp.shift, now) || currentJakartaHour >= 11) {
           pulangBelumLengkap++
         }
       } else {
@@ -2188,11 +2224,15 @@ export function buildSecurityShiftSessions(
       status = 'selesai'
     } else if (hasMasuk && !hasPulang) {
       if (isTodayShift || isOvernightActive) {
-        const win = checkAttendanceWindow('Security', 'pulang', grp.shift, grp.work_date, now)
-        if (win === 'open') {
-          status = 'menunggu_pulang'
+        if (isCheckoutWindowExpired(grp.work_date, grp.shift, now)) {
+          status = 'tidak_lengkap'
         } else {
-          status = 'sedang_bertugas'
+          const win = checkAttendanceWindow('Security', 'pulang', grp.shift, grp.work_date, now)
+          if (win === 'open') {
+            status = 'menunggu_pulang'
+          } else {
+            status = 'sedang_bertugas'
+          }
         }
       } else {
         status = 'tidak_lengkap'

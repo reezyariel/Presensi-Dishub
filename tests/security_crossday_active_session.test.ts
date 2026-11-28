@@ -506,7 +506,7 @@ console.log('\nSKENARIO 9: Refresh Dashboard Saat Sesi Lintas Hari Aktif')
   assert('9h. Tombol presensi pada 07:45 WIB berstatus can_pulang (jendela buka)', btn0745.status === 'can_pulang')
   assert('9i. Judul tombol adalah Ambil Foto & Absen Pulang', btn0745.title === 'Ambil Foto & Absen Pulang')
 
-  // Verifikasi backend memblokir check-in shift Jumat baru saat sesi Kamis masih aktif
+  // Verifikasi kebijakan baru: Lupa check-out shift Kamis TIDAK memblokir check-in shift Jumat baru
   const tryNewShift = simulateMockSubmitAttendance({
     employee_name: guard,
     category: 'Security',
@@ -517,8 +517,8 @@ console.log('\nSKENARIO 9: Refresh Dashboard Saat Sesi Lintas Hari Aktif')
     latitude: -6.175392,
     longitude: 106.827153,
   })
-  assert('9j. Check-in shift Jumat baru DITOLAK saat sesi Kamis masih aktif', !tryNewShift.success)
-  assert('9k. Error code penolakan adalah ACTIVE_OVERNIGHT_SHIFT_IN_PROGRESS', tryNewShift.error_code === 'ACTIVE_OVERNIGHT_SHIFT_IN_PROGRESS')
+  assert('9j. Check-in shift Jumat baru DIIZINKAN meskipun lupa check-out shift Kamis', Boolean(tryNewShift.success))
+  assert('9k. Shift Jumat baru tercatat sebagai transaksi terpisah', tryNewShift.data?.work_date === '2026-11-06' && tryNewShift.data?.shift === 'shift_1_reguler')
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -621,7 +621,7 @@ console.log('\nSKENARIO 11: Mengganti Shift Saat Sesi Aktif')
   })
   assert('11a. Check in awal Shift I berhasil', Boolean(inRes.success))
 
-  // Coba check in lagi ke Shift II tanpa check-out dari Shift I
+  // Verifikasi kebijakan baru: Check-in ke Shift II DIIZINKAN saat jendela masuknya buka, meskipun Shift I lupa check-out
   setMockClock('2026-11-02T15:15:00+07:00')
   const tryChangeShift = simulateMockSubmitAttendance({
     employee_name: guard,
@@ -633,8 +633,8 @@ console.log('\nSKENARIO 11: Mengganti Shift Saat Sesi Aktif')
     latitude: -6.175392,
     longitude: 106.827153,
   })
-  assert('11b. Ganti shift saat sesi aktif DITOLAK oleh backend', !tryChangeShift.success)
-  assert('11c. Error code adalah ACTIVE_SESSION_EXISTS', tryChangeShift.error_code === 'ACTIVE_SESSION_EXISTS')
+  assert('11b. Check-in Shift II DIIZINKAN meskipun Shift I belum check-out', Boolean(tryChangeShift.success))
+  assert('11c. Shift II tercatat sebagai transaksi baru terpisah', tryChangeShift.data?.shift === 'Shift II')
 }
 
 // ─────────────────────────────────────────────────────────────

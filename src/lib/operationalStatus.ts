@@ -13,6 +13,7 @@ import {
   getCSScheduleSync,
   getSecurityShiftDisplayLabel,
   isOvernightSecurityShift,
+  isCheckoutWindowExpired,
   getSecurityShiftItem,
 } from './scheduleEngine'
 import { getPreviousCalendarDate } from './securityDateDisplay'
@@ -335,13 +336,8 @@ export function calculateAdminOperationalMonitoring(
       let activeWorkDate = today
       let isNextDay = false
 
-      if (unclosedYestOvernight) {
-        // Officer is currently on active overnight duty from yesterday
-        activeMasuk = unclosedYestOvernight
-        activePulang = null
-        activeWorkDate = yesterday
-      } else if (todayMasukList.length > 0) {
-        // Today has check-in
+      if (todayMasukList.length > 0) {
+        // Today has check-in (takes precedence over yesterday's unclosed or closed records)
         const todayMasuk = todayMasukList[todayMasukList.length - 1]
         const todayPulang =
           todayPulangList.find(p => p.check_in_record_id === todayMasuk.id) ||
@@ -351,6 +347,11 @@ export function calculateAdminOperationalMonitoring(
         activeMasuk = todayMasuk
         activePulang = todayPulang
         activeWorkDate = today
+      } else if (unclosedYestOvernight && !isCheckoutWindowExpired(yesterday, unclosedYestOvernight.shift, currentTime)) {
+        // Officer is currently on active overnight duty from yesterday and checkout window is still open
+        activeMasuk = unclosedYestOvernight
+        activePulang = null
+        activeWorkDate = yesterday
       } else if (completedYestOvernightMasuk) {
         // Yesterday overnight was completed today
         const matchingPulang =

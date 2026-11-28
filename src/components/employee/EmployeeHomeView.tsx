@@ -29,6 +29,7 @@ import {
   getSecurityShiftCheckInStatus,
   getSecurityShiftDisplayLabel,
   isOvernightSecurityShift,
+  isCheckoutWindowExpired,
   getAutoSelectSecurityShift,
   getSecurityAvailableOptions,
   shiftsCompatible,
@@ -62,11 +63,83 @@ interface EmployeeHomeViewProps {
   category: 'CS' | 'Security'
 }
 
+/**
+ * Resolves the relevant check-in (masuk) and check-out (pulang) records for a specific
+ * Security shift option across today and yesterday (for overnight crossovers).
+ */
+function resolveSecurityShiftRecords(
+  targetShift: SecurityShiftOption | null,
+  records: AttendanceRecord[],
+  currentDateStr: string,
+  yesterdayDateStr: string,
+  now: Date,
+): { masuk: AttendanceRecord | null; pulang: AttendanceRecord | null } {
+  if (!targetShift) return { masuk: null, pulang: null }
+
+  const secMasukList = records.filter(r => r.category === 'Security' && r.attendance_type === 'masuk')
+  const secPulangList = records.filter(r => r.category === 'Security' && r.attendance_type === 'pulang')
+
+  const isClosed = (m: AttendanceRecord) => {
+    return secPulangList.some(p =>
+      (p.check_in_record_id && p.check_in_record_id === m.id) ||
+      (!p.check_in_record_id && p.work_date === m.work_date && shiftsCompatible(p.shift, m.shift))
+    )
+  }
+
+  // 1. Check if targetShift corresponds to yesterday's overnight check-in that is NOT closed and NOT expired
+  const yestOvernightOngoing = secMasukList.find(r =>
+    r.work_date === yesterdayDateStr &&
+    shiftsCompatible(r.shift, targetShift) &&
+    isOvernightSecurityShift(yesterdayDateStr, r.shift) &&
+    !isClosed(r) &&
+    !isCheckoutWindowExpired(yesterdayDateStr, r.shift, now)
+  )
+  if (yestOvernightOngoing) {
+    return { masuk: yestOvernightOngoing, pulang: null }
+  }
+
+  // 2. Check today's check-ins for targetShift
+  const todayMasuk = secMasukList.find(r =>
+    r.work_date === currentDateStr &&
+    shiftsCompatible(r.shift, targetShift)
+  ) || null
+
+  if (todayMasuk) {
+    const todayPulang = secPulangList.find(p =>
+      (p.check_in_record_id && p.check_in_record_id === todayMasuk.id) ||
+      (!p.check_in_record_id && p.work_date === currentDateStr && shiftsCompatible(p.shift, todayMasuk.shift))
+    ) || null
+    return { masuk: todayMasuk, pulang: todayPulang }
+  }
+
+  // 3. Check if targetShift was an overnight shift from yesterday that was completed today
+  const yestClosed = secMasukList.find(r =>
+    r.work_date === yesterdayDateStr &&
+    shiftsCompatible(r.shift, targetShift) &&
+    isOvernightSecurityShift(yesterdayDateStr, r.shift) &&
+    isClosed(r)
+  )
+  if (yestClosed) {
+    const yPulang = secPulangList.find(p =>
+      (p.check_in_record_id && p.check_in_record_id === yestClosed.id) ||
+      (!p.check_in_record_id && p.work_date === yesterdayDateStr && shiftsCompatible(p.shift, yestClosed.shift))
+    ) || null
+    return { masuk: yestClosed, pulang: yPulang }
+  }
+
+  return { masuk: null, pulang: null }
+}
+
 export default function EmployeeHomeView({ category }: EmployeeHomeViewProps) {
   const { user, profile, employeeProfile } = useAuth()
   // today bisa berubah saat mock clock diaktifkan; dihitung ulang tiap render berdasarkan currentTime
   const [currentTime, setCurrentTime] = useState<Date>(() => getEffectiveNow())
   const today = currentTime.toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' })
+  const yesterdayDate = new Date(currentTime)
+  yesterdayDate.setDate(yesterdayDate.getDate() - 1)
+  const yesterdayStr = yesterdayDate.toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' })
+
+  const [securityRawRecords, setSecurityRawRecords] = useState<AttendanceRecord[]>([])
 
   const [todayRecords, setTodayRecords] = useState<{
     masuk: AttendanceRecord | null
@@ -172,9 +245,9 @@ export default function EmployeeHomeView({ category }: EmployeeHomeViewProps) {
         let masuk: AttendanceRecord | null = null
         let istirahat: AttendanceRecord | null = null
         let pulang: AttendanceRecord | null = null
-        let isOvernightCompleted = false
 
         if (category === 'Security') {
+          setSecurityRawRecords(filtered)
           // Separate Security masuk and pulang lists
           const secMasukList = filtered.filter(r => r.attendance_type === 'masuk')
           const secPulangList = filtered.filter(r => r.attendance_type === 'pulang')
@@ -187,58 +260,66 @@ export default function EmployeeHomeView({ category }: EmployeeHomeViewProps) {
             )
           }
 
-          // Active Record Detection:
-          // An Active Record is an unclosed check-in from today OR yesterday overnight
-          const unclosedToday = secMasukList.find(r => r.work_date === today && !isClosed(r)) || null
-          const unclosedYesterdayOvernight = secMasukList.find(r =>
-            r.work_date === yesterdayStr &&
-            isOvernightSecurityShift(yesterdayStr, r.shift) &&
-            !isClosed(r)
+          // Active Ongoing Record Detection:
+          // An Active Record is an unclosed check-in whose checkout window has NOT expired yet!
+          // Unclosed shifts whose checkout window has closed (lupa check-out) do NOT block new shifts.
+          const unclosedTodayOngoing = secMasukList.find(r =>
+            r.work_date === today &&
+            !isClosed(r) &&
+            !isCheckoutWindowExpired(r.work_date, r.shift, effectiveNow)
           ) || null
 
-          // Priority: unclosed today, then unclosed yesterday overnight
-          const activeRecord = unclosedToday || unclosedYesterdayOvernight
+          const unclosedYesterdayOvernightOngoing = secMasukList.find(r =>
+            r.work_date === yesterdayStr &&
+            isOvernightSecurityShift(yesterdayStr, r.shift) &&
+            !isClosed(r) &&
+            !isCheckoutWindowExpired(r.work_date, r.shift, effectiveNow)
+          ) || null
 
-          if (activeRecord) {
-            masuk = activeRecord
-            pulang = null
-            setCompletedOvernightInfo(null)
-          } else {
-            // No active session in progress.
-            // Check if yesterday had an overnight shift that was completed today
-            const yOvernightMasuk = secMasukList.find(r =>
-              r.work_date === yesterdayStr &&
-              isOvernightSecurityShift(yesterdayStr, r.shift) &&
-              isClosed(r)
+          // Priority: unclosed today ongoing, then unclosed yesterday overnight ongoing
+          const ongoingRecord = unclosedTodayOngoing || unclosedYesterdayOvernightOngoing
+
+          // Check if yesterday had an overnight shift that was completed today
+          const yOvernightMasuk = secMasukList.find(r =>
+            r.work_date === yesterdayStr &&
+            isOvernightSecurityShift(yesterdayStr, r.shift) &&
+            isClosed(r)
+          ) || null
+
+          if (yOvernightMasuk && !ongoingRecord) {
+            const yPulang = secPulangList.find(p =>
+              (p.check_in_record_id && p.check_in_record_id === yOvernightMasuk.id) ||
+              (!p.check_in_record_id && p.work_date === yesterdayStr && shiftsCompatible(p.shift, yOvernightMasuk.shift))
             ) || null
 
-            if (yOvernightMasuk) {
-              const yPulang = secPulangList.find(p =>
-                (p.check_in_record_id && p.check_in_record_id === yOvernightMasuk.id) ||
-                (!p.check_in_record_id && p.work_date === yesterdayStr && shiftsCompatible(p.shift, yOvernightMasuk.shift))
-              ) || null
-
-              if (yPulang) {
-                setCompletedOvernightInfo({ masuk: yOvernightMasuk, pulang: yPulang })
-                isOvernightCompleted = true
-              }
-            } else {
-              setCompletedOvernightInfo(null)
+            if (yPulang) {
+              setCompletedOvernightInfo({ masuk: yOvernightMasuk, pulang: yPulang })
             }
+          } else {
+            setCompletedOvernightInfo(null)
+          }
 
-            // Check if today has a completed shift (both masuk and pulang)
-            const todayCompletedMasuk = secMasukList.find(r => r.work_date === today && isClosed(r)) || null
-            if (todayCompletedMasuk) {
-              masuk = todayCompletedMasuk
-              pulang = secPulangList.find(p =>
-                (p.check_in_record_id && p.check_in_record_id === todayCompletedMasuk.id) ||
-                (!p.check_in_record_id && p.work_date === today && shiftsCompatible(p.shift, todayCompletedMasuk.shift))
-              ) || null
+          // Determine target shift for display
+          let targetShift: SecurityShiftOption | null = null
+
+          if (ongoingRecord && ongoingRecord.shift) {
+            targetShift = ongoingRecord.shift as SecurityShiftOption
+          } else {
+            const autoShift = getAutoSelectSecurityShift(today, effectiveNow)
+            const availableToday = getSecurityAvailableOptions(today)
+            if (autoShift && availableToday.includes(autoShift)) {
+              targetShift = autoShift
+            } else if (selectedShift && availableToday.includes(selectedShift as any)) {
+              targetShift = selectedShift
             } else {
-              masuk = null
-              pulang = null
+              targetShift = availableToday[0] || null
             }
           }
+
+          setSelectedShift(targetShift)
+          const resolved = resolveSecurityShiftRecords(targetShift, filtered, today, yesterdayStr, effectiveNow)
+          masuk = resolved.masuk
+          pulang = resolved.pulang
         } else {
           // CS logic (no shifts)
           masuk = filtered.find(r => r.attendance_type === 'masuk' && r.work_date === today) || null
@@ -248,24 +329,6 @@ export default function EmployeeHomeView({ category }: EmployeeHomeViewProps) {
         }
 
         setTodayRecords({ masuk, istirahat, pulang })
-        if (masuk?.shift) {
-          setSelectedShift(masuk.shift)
-        } else {
-          // If no active shift is in progress, auto-select for today's active window if applicable
-          const autoShift = getAutoSelectSecurityShift(today, effectiveNow)
-          if (autoShift) {
-            setSelectedShift(autoShift)
-          } else {
-            const availableToday = getSecurityAvailableOptions(today)
-            if (
-              isOvernightCompleted ||
-              (selectedShift && !availableToday.includes(selectedShift as any)) ||
-              (selectedShift && isOvernightSecurityShift(yesterdayStr, selectedShift) && yesterdayStr !== today)
-            ) {
-              setSelectedShift(null)
-            }
-          }
-        }
       }
 
       // 2. Past 30 days for personal stats
@@ -399,11 +462,16 @@ export default function EmployeeHomeView({ category }: EmployeeHomeViewProps) {
 
   const handleOpenTakeModal = (type: 'masuk' | 'istirahat' | 'pulang') => {
     if (category === 'Security' && type === 'masuk') {
-      if (todayRecords.masuk && !todayRecords.pulang) {
-        // Sesi aktif sedang berjalan — tidak diperkenankan memilih shift baru atau absen masuk ulang
+      if (!selectedShift) {
+        setIsShiftPickerOpen(true)
         return
       }
-      setIsShiftPickerOpen(true)
+      if (todayRecords.masuk) {
+        // Shift yang sedang dipilih sudah check-in — cegah duplikasi pada shift ini
+        return
+      }
+      setAttendanceTypeToTake('masuk')
+      setIsTakeModalOpen(true)
       return
     }
     if (category === 'Security' && !selectedShift && !todayRecords.masuk) {
@@ -417,6 +485,14 @@ export default function EmployeeHomeView({ category }: EmployeeHomeViewProps) {
   const handleConfirmSecurityShift = (confirmedShift: SecurityShiftOption) => {
     setSelectedShift(confirmedShift)
     setIsShiftPickerOpen(false)
+    const resolved = resolveSecurityShiftRecords(confirmedShift, securityRawRecords, today, yesterdayStr, currentTime)
+    setTodayRecords({ masuk: resolved.masuk, istirahat: null, pulang: resolved.pulang })
+
+    if (resolved.masuk) {
+      // Shift ini sudah check-in hari ini, tidak perlu membuka modal check-in ulang
+      return
+    }
+
     const check = getSecurityShiftCheckInStatus(confirmedShift, today, currentTime)
     if (check.windowStatus === 'belum_dibuka') {
       // Shift is updated on the dashboard so officer sees the exact schedule and disabled button with countdown,
@@ -798,12 +874,12 @@ export default function EmployeeHomeView({ category }: EmployeeHomeViewProps) {
               masukRecordId={todayRecords.masuk?.id}
               onOpenTakeModal={handleOpenTakeModal}
               onChangeShiftClick={() => {
-                if (todayRecords.masuk && !todayRecords.pulang) return
                 setIsShiftPickerOpen(true)
               }}
               onSelectShift={(shift) => {
-                if (todayRecords.masuk && !todayRecords.pulang) return
                 setSelectedShift(shift)
+                const resolved = resolveSecurityShiftRecords(shift, securityRawRecords, today, yesterdayStr, currentTime)
+                setTodayRecords({ masuk: resolved.masuk, istirahat: null, pulang: resolved.pulang })
               }}
             />
           ) : isLoading ? (

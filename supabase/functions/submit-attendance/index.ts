@@ -708,60 +708,33 @@ serve(async (req: Request) => {
         shift = matchedMasuk.shift
         activeShiftToValidate = matchedMasuk.shift
       } else if (attendance_type === 'masuk') {
-        // Prevent changing shift / starting new shift while an active session exists
-        const { data: activeMasuk } = await supabase
-          .from('attendance_records')
-          .select('id, work_date, shift')
-          .eq('normalized_name', authoritativeNormalizedName)
-          .eq('category', 'Security')
-          .eq('attendance_type', 'masuk')
-          .in('work_date', [jakartaDateToday, yesterdayDateStr])
-          .order('recorded_at', { ascending: false })
-
-        if (activeMasuk && activeMasuk.length > 0) {
-          for (const cand of activeMasuk) {
-            // If cand is from yesterday, only active if it's an overnight shift
-            const candDayNum = new Date(Date.UTC(Number(cand.work_date.slice(0, 4)), Number(cand.work_date.slice(5, 7)) - 1, Number(cand.work_date.slice(8, 10)))).getUTCDay()
-            if (cand.work_date === yesterdayDateStr && !isOvernightByDayAndShift(candDayNum, cand.shift)) {
-              continue
-            }
-
-            const { data: candPulang } = await supabase
-              .from('attendance_records')
-              .select('id')
-              .eq('normalized_name', authoritativeNormalizedName)
-              .eq('category', 'Security')
-              .eq('attendance_type', 'pulang')
-              .or(`check_in_record_id.eq.${cand.id},and(work_date.eq.${cand.work_date},shift.eq.${cand.shift})`)
-              .maybeSingle()
-
-            if (!candPulang) {
-              if (cand.work_date === workDate && shiftsCompatible(cand.shift, shift)) {
-                return new Response(
-                  JSON.stringify({
-                    error: `Pegawai ${authoritativeEmployeeName} sudah melakukan presensi MASUK untuk tanggal kerja ${workDate}${shift ? ` (${shift})` : ''}.`,
-                    error_code: 'DUPLICATE_ATTENDANCE',
-                  }),
-                  { status: 409, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-                )
-              }
-              const isCandOvernight = cand.work_date === yesterdayDateStr && isOvernightByDayAndShift(candDayNum, cand.shift)
-              return new Response(
-                JSON.stringify({
-                  error: isCandOvernight
-                    ? `Anda masih memiliki tugas aktif ${cand.shift} yang belum melakukan presensi pulang. Selesaikan check-out terlebih dahulu sebelum memulai shift baru.`
-                    : `Anda masih memiliki sesi dinas aktif (${cand.shift} - ${cand.work_date}) yang belum melakukan check-out. Selesaikan presensi pulang terlebih dahulu sebelum memulai shift baru.`,
-                  error_code: isCandOvernight ? 'ACTIVE_OVERNIGHT_SHIFT_IN_PROGRESS' : 'ACTIVE_SESSION_EXISTS',
-                }),
-                { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-              )
-            }
-          }
-        }
-
         // Post-midnight / early morning check-in (< 12:00 WIB) for overnight shift that started yesterday
         if (currentHour < 12 && isOvernightByDayAndShift(yesterdayDayNum, shift)) {
           workDate = yesterdayDateStr
+        }
+
+        // Duplicate Attendance Check: Cegah check-in ganda pada shift dan tanggal kerja yang sama.
+        // Sesuai aturan: Lupa check-out pada shift sebelumnya TIDAK memblokir check-in pada shift berikutnya.
+        // Presensi lama tetap disimpan dengan check-out kosong, dan presensi baru dibuat sebagai transaksi terpisah.
+        const { data: existingSameShiftMasuk } = await supabase
+          .from('attendance_records')
+          .select('id, shift')
+          .eq('normalized_name', authoritativeNormalizedName)
+          .eq('category', 'Security')
+          .eq('attendance_type', 'masuk')
+          .eq('work_date', workDate)
+
+        if (existingSameShiftMasuk && existingSameShiftMasuk.length > 0) {
+          const hasDup = existingSameShiftMasuk.some(cand => shiftsCompatible(cand.shift, shift))
+          if (hasDup) {
+            return new Response(
+              JSON.stringify({
+                error: `Pegawai ${authoritativeEmployeeName} sudah melakukan presensi MASUK untuk tanggal kerja ${workDate}${shift ? ` (${shift})` : ''}.`,
+                error_code: 'DUPLICATE_ATTENDANCE',
+              }),
+              { status: 409, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+            )
+          }
         }
       }
     }
