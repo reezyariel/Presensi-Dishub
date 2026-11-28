@@ -112,21 +112,8 @@ function resolveSecurityShiftRecords(
     return { masuk: todayMasuk, pulang: todayPulang }
   }
 
-  // 3. Check if targetShift was an overnight shift from yesterday that was completed today
-  const yestClosed = secMasukList.find(r =>
-    r.work_date === yesterdayDateStr &&
-    shiftsCompatible(r.shift, targetShift) &&
-    isOvernightSecurityShift(yesterdayDateStr, r.shift) &&
-    isClosed(r)
-  )
-  if (yestClosed) {
-    const yPulang = secPulangList.find(p =>
-      (p.check_in_record_id && p.check_in_record_id === yestClosed.id) ||
-      (!p.check_in_record_id && p.work_date === yesterdayDateStr && shiftsCompatible(p.shift, yestClosed.shift))
-    ) || null
-    return { masuk: yestClosed, pulang: yPulang }
-  }
-
+  // Catatan: Shift semalam (yesterday) yang sudah closed TIDAK boleh diambil sebagai presensi hari ini.
+  // Shift yang sudah selesai kemarin adalah transaksi lampau; hari ini (currentDateStr) adalah transaksi baru.
   return { masuk: null, pulang: null }
 }
 
@@ -280,11 +267,15 @@ export default function EmployeeHomeView({ category }: EmployeeHomeViewProps) {
           const ongoingRecord = unclosedTodayOngoing || unclosedYesterdayOvernightOngoing
 
           // Check if yesterday had an overnight shift that was completed today
-          const yOvernightMasuk = secMasukList.find(r =>
-            r.work_date === yesterdayStr &&
-            isOvernightSecurityShift(yesterdayStr, r.shift) &&
-            isClosed(r)
-          ) || null
+          // Tampilkan banner informasi shift semalam selesai hanya pada rentang pagi hingga siang (sebelum 14:00 WIB)
+          const currentHour = effectiveNow.getHours()
+          const yOvernightMasuk = (currentHour < 14)
+            ? (secMasukList.find(r =>
+                r.work_date === yesterdayStr &&
+                isOvernightSecurityShift(yesterdayStr, r.shift) &&
+                isClosed(r)
+              ) || null)
+            : null
 
           if (yOvernightMasuk && !ongoingRecord) {
             const yPulang = secPulangList.find(p =>
